@@ -8,6 +8,7 @@ logger.setLevel(logging.INFO)
 
 TRANSACTION_BATCH_SCHEMA = {
     "type": "array",
+    "minItems": 1,
     "items": {
         "type": "object",
         "properties": {

@@ -1,11 +1,13 @@
-import re
 import json
 import argparse
 import logging
 from config import (
-    TRANSACTION_FILE_REGEX,
     BQ_TRANSACTIONS_TABLE_ID,
-    BQ_TRANSACTION_REJECTIONS_TABLE_ID,
+    TRANSACTIONS_LOADED_STATUS,
+    TRANSACTION_REJECTIONS_LOADED_STATUS,
+    STARTED_STATUS,
+    SUCCESS_STATUS,
+    FAILED_STATUS,
 )
 from spark_job import (
     create_sparksession,
@@ -13,19 +15,26 @@ from spark_job import (
     read_cardholders_from_bq,
     process_transactions,
     load_bq_table,
+    get_recovery_rejected_transactions,
+    read_bq_transaction_ids,
+    load_rejections_idempotently,
 )
 from utils import (
     is_valid_transaction_filename,
     reject_transaction_file,
     move_failed_transaction_file,
     archive_transaction_file,
-    process_audit_precheck,
     get_file_id,
+    check_file_id_exists_in_bq,
+    move_duplicate_file,
+    record_validation_failure,
 )
 from file_processing_audit import (
     insert_file_audit,
     update_file_audit_success,
     update_file_audit_failed,
+    update_status_by_audit_id,
+    get_audit_id_and_processing_status,
 )
 from schema import is_schema_valid
 
@@ -62,131 +71,251 @@ def parse_arguments():
     return source_files
 
 
-def process_single_file(spark, cardholders_df, json_file_path):
-
+def process_single_file(
+    spark, cardholders_df, json_file_path, audit_id=None, resume_from=None
+):
     audit_started = False
-    bq_load_completed = False
-    audit_success = False
 
+    # it restores the previous execution's state
+    transactions_loaded = resume_from in (
+        TRANSACTIONS_LOADED_STATUS,
+        TRANSACTION_REJECTIONS_LOADED_STATUS,
+    )
+
+    transaction_rejections_loaded = resume_from == TRANSACTION_REJECTIONS_LOADED_STATUS
+    transaction_load_attempted = False
+    transaction_load_state_unknown = False
+    audit_success = False
     records_read = None
     records_processed = None
     records_rejected = None
 
+    file_name = json_file_path.rsplit("/", 1)[-1]
+    file_id = get_file_id(json_file_path)
+
     try:
+        logger.info(
+            "Processing file: %s | file_id: %s | resume_from: %s",
+            file_name,
+            file_id,
+            resume_from,
+        )
 
-        file_name = json_file_path.rsplit("/", 1)[-1]
-
-        # Extract file_id from the filename
-        match = re.fullmatch(TRANSACTION_FILE_REGEX, file_name)
-        file_id = match.group(1)
-        logger.info("file_id: %s", file_id)
-
-        logger.info("starting processing for file: %s", file_name)
-
-        # Step 1: Insert STARTED audit record
-        audit_id = insert_file_audit(file_id, file_name)
+        # Step 1: Create STARTED audit record if this is a new attempt
+        if audit_id is None:
+            audit_id = insert_file_audit(file_id, file_name)
         audit_started = True
 
-        # Step 2: Read transactions from GCS
-        transactions_df = read_transactions_from_gcs(spark, json_file_path)
+        # Recovery case: rejection records were already loaded
+        # Only the final SUCCESS audit update remains
+        if resume_from == TRANSACTION_REJECTIONS_LOADED_STATUS:
+            update_file_audit_success(audit_id, file_id)
+            audit_success = True
 
-        # Step 3: Count records read
-        records_read = transactions_df.count()
-        logger.info("records read from file %s: %d", file_name, records_read)
-
-        # Step 4: Validate file_id inside transaction records
-        file_ids = [
-            row["file_id"]
-            for row in (transactions_df.select("file_id").distinct().limit(2).collect())
-        ]
-        if len(file_ids) != 1 or file_ids[0] != file_id:
-            raise ValueError(
-                f"file id mismatch in {file_name}"
-                f"expected: {file_id}, found: {file_ids}"
-            )
-
-        # Step 5: Transform transactions
-        logger.info("processing transactions for file: %s", file_name)
-        enriched_df, invalid_transactions_df = process_transactions(
-            spark, cardholders_df, transactions_df
-        )
-
-        # Step 6: Count processed and rejected records
-        records_processed = enriched_df.count()
-        # records_rejected = invalid_transactions_df.count()
-        records_rejected = records_read - records_processed
-
-        logger.info(
-            "File: %s | Read: %d | Processed: %d | Rejected: %d",
-            file_name,
-            records_read,
-            records_processed,
-            records_rejected,
-        )
-
-        # Step 7: Load processed records into BigQuery
-        load_bq_table(enriched_df, BQ_TRANSACTIONS_TABLE_ID)
-
-        if invalid_transactions_df.isEmpty():
-            logger.info("no invalid transaction records for file: %s", file_name)
         else:
-            load_bq_table(invalid_transactions_df, BQ_TRANSACTION_REJECTIONS_TABLE_ID)
+            # Step 2: Read source transactions
+            transactions_df = read_transactions_from_gcs(spark, json_file_path)
 
-        bq_load_completed = True
+            # Step 3: Count source records
+            records_read = transactions_df.count()
 
-        # Step 8: Update audit status to SUCCESS
-        update_file_audit_success(
-            audit_id, file_id, records_read, records_processed, records_rejected
-        )
-        audit_success = True
+            # Step 4: Validate file_id inside transaction records
+            file_ids = [
+                row["file_id"]
+                for row in transactions_df.select("file_id")
+                .distinct()
+                .limit(2)
+                .collect()
+            ]
 
-        logger.info("successfully processed file: %s", file_name)
+            if len(file_ids) != 1 or file_ids[0] != file_id:
+                raise ValueError(
+                    f"File ID mismatch in {file_name}. "
+                    f"Expected: {file_id}, found: {file_ids}"
+                )
 
-    except Exception as e:
+            # -------------------------------------------------
+            # Recovery path: STARTED or TRANSACTIONS_LOADED
+            # -------------------------------------------------
+            recovery_required = resume_from == TRANSACTIONS_LOADED_STATUS
 
-        logger.exception("processing failed for file: %s", file_name)
+            if resume_from == STARTED_STATUS:
+                # STARTED can mean:
+                # 1. Transaction load never completed
+                # 2. Transaction load completed, but audit update failed
 
-        # Don't move the file to failed/ if STARTED audit insertion fails
-        if not audit_started:
-            return
+                try:
+                    transaction_exists = check_file_id_exists_in_bq(
+                        file_id, BQ_TRANSACTIONS_TABLE_ID
+                    )
+                except Exception:
+                    transaction_load_state_unknown = True
+                    raise
 
-        # Mark audit record FAILED only if BigQuery loading has not completed
-        if audit_started and not bq_load_completed:
+                if transaction_exists:
+                    logger.info(
+                        "Transactions already exist in BigQuery for "
+                        "file_id: %s. Resuming recovery.",
+                        file_id,
+                    )
 
-            try:
-                update_file_audit_failed(
-                    audit_id,
+                    transactions_loaded = True
+                    recovery_required = True
+
+                    # Reconcile the audit checkpoint
+                    update_status_by_audit_id(audit_id, TRANSACTIONS_LOADED_STATUS)
+
+                else:
+                    logger.info(
+                        "No transactions found in BigQuery for file_id: %s. "
+                        "Restarting processing from Step 2.",
+                        file_id,
+                    )
+
+            if recovery_required:
+                rejected_df = get_recovery_rejected_transactions(
+                    spark, transactions_df, file_id
+                )
+                existing_transaction_ids = read_bq_transaction_ids(spark, file_id)
+                records_processed = existing_transaction_ids.count()
+                records_rejected = rejected_df.count()
+
+                logger.info(
+                    "Recovery counts | file_id=%s | read=%d | "
+                    "already_loaded=%d | recovery_rejections=%d",
                     file_id,
-                    str(e),
                     records_read,
                     records_processed,
                     records_rejected,
                 )
-            except Exception:
-                logger.exception(
-                    "could not update FAILED audit for file_id: %s", file_id
+
+                # Load only rejection records whose transaction_id
+                # does not already exist in the rejection table
+                load_rejections_idempotently(spark, rejected_df)
+
+                transaction_rejections_loaded = True
+
+            else:
+                # -------------------------------------------------
+                # Normal processing path: NEW / RETRY / STARTED
+                # with no transactions in BigQuery
+                # -------------------------------------------------
+
+                # Step 5: Apply data-quality rules and transformations
+                enriched_df, rejected_df = process_transactions(
+                    spark, cardholders_df, transactions_df
                 )
 
-            try:
-                move_failed_transaction_file(json_file_path)
-            except Exception:
-                logger.exception("Could not move file to failed folder: %s", file_name)
+                # Step 6: Count processed and rejected records
+                records_processed = enriched_df.count()
+                records_rejected = rejected_df.count()
 
-        elif bq_load_completed and not audit_success:
+                logger.info(
+                    "File counts | file_id=%s | read=%d | "
+                    "processed=%d | rejected=%d",
+                    file_id,
+                    records_read,
+                    records_processed,
+                    records_rejected,
+                )
 
+                # Step 7: Load valid transactions into BigQuery
+                transaction_load_attempted = True
+                load_bq_table(enriched_df, BQ_TRANSACTIONS_TABLE_ID)
+                transactions_loaded = True
+
+                # Step 8: Update audit checkpoint
+                update_status_by_audit_id(audit_id, TRANSACTIONS_LOADED_STATUS)
+
+                # Step 9: Load rejected transactions idempotently
+                load_rejections_idempotently(spark, rejected_df)
+
+                transaction_rejections_loaded = True
+
+            # Step 10: Update rejection-load checkpoint
+            update_status_by_audit_id(audit_id, TRANSACTION_REJECTIONS_LOADED_STATUS)
+
+            # Step 11: Mark audit SUCCESS
+            update_file_audit_success(
+                audit_id,
+                file_id,
+                records_read,
+                records_processed,
+                records_rejected,
+            )
+
+            audit_success = True
+
+    except Exception as e:
+
+        logger.exception("Processing failed for file: %s", file_name)
+
+        # Do not move the file if STARTED audit insertion failed
+        if not audit_started:
             logger.error(
-                "BigQuery load completed, but SUCCESS audit update failed "
-                "for file_id: %s. Manual reconciliation may be required.",
+                "STARTED audit insertion failed. Leaving source file untouched: %s",
+                file_name,
+            )
+            return
+
+        # Reconcile an ambiguous BigQuery transaction-load outcome
+        # For example, BigQuery may have committed the write even though
+        # the client received an exception before confirming completion
+        if transaction_load_attempted and not transactions_loaded:
+            try:
+                transactions_loaded = check_file_id_exists_in_bq(
+                    file_id, BQ_TRANSACTIONS_TABLE_ID
+                )
+            except Exception:
+                transaction_load_state_unknown = True
+                logger.exception(
+                    "Could not determine whether transaction loading "
+                    "completed for file_id: %s. Leaving source file "
+                    "untouched for recovery",
+                    file_id,
+                )
+
+        # If transaction loading completed, preserve the checkpoint
+        # and source file for the next recovery attempt
+        if transactions_loaded:
+            logger.warning(
+                "Transactions are already loaded for file_id: %s. "
+                "Preserving audit checkpoint and source file for recovery.",
                 file_id,
             )
+            return
+
+        # If the transaction-load outcome is unknown, do not mark FAILED
+        # or move the file. A later recovery attempt can reconcile it.
+        if transaction_load_state_unknown:
+            return
+
+        # Transaction loading did not complete
+        # Mark this attempt FAILED and move the source file
+        try:
+            update_file_audit_failed(
+                audit_id,
+                file_id,
+                str(e),
+                records_read,
+                records_processed,
+                records_rejected,
+            )
+        except Exception:
+            logger.exception("Could not update FAILED audit for file_id: %s", file_id)
+
+        try:
+            move_failed_transaction_file(json_file_path)
+        except Exception:
+            logger.exception("Could not move file to failed folder: %s", file_name)
 
         return
 
-    # Step 9: Archive only after SUCCESS audit update
+    # Step 12: Archive only after the SUCCESS audit update
     if audit_success:
-
         try:
             archive_transaction_file(json_file_path)
+
         except Exception:
             logger.exception(
                 "Processing succeeded, but archiving failed for file: %s", file_name
@@ -208,56 +337,109 @@ def main(transaction_files):
 
             if is_valid_transaction_filename(json_file_path):
 
-                if process_audit_precheck(json_file_path):
+                file_name = json_file_path.rsplit("/", 1)[-1]
+                file_id = get_file_id(json_file_path)
+                audit_id, processing_status = get_audit_id_and_processing_status(
+                    file_id
+                )
 
-                    valid_schema, error_msg = is_schema_valid(json_file_path)
+                if processing_status == SUCCESS_STATUS:
+                    logger.warning(
+                        "duplicate file has SUCCESS audit status: %s", json_file_path
+                    )
 
-                    if valid_schema:
-                        valid_files.append(json_file_path)
-                    else:
-                        logger.warning(
-                            "Schema validation failed for file: %s | Reason: %s",
-                            json_file_path,
-                            error_msg,
+                    try:
+                        move_duplicate_file(json_file_path)
+                    except Exception:
+                        logger.exception(
+                            "could not move duplicate file: %s", json_file_path
                         )
+                    continue
 
-                        file_name = json_file_path.rsplit("/", 1)[-1]
-                        file_id = get_file_id(json_file_path)
+                # FAILED means a new processing attempt
+                if processing_status == FAILED_STATUS:
+                    audit_id = None
+                    processing_status = None
 
-                        try:
-                            audit_id = insert_file_audit(file_id, file_name)
-                            update_file_audit_failed(
-                                audit_id,
-                                file_id,
-                                f"Schema Validation Error: {error_msg}",
-                                records_read=0,
-                                records_processed=0,
-                                records_rejected=0,
-                            )
-                        except Exception:
-                            logger.exception(
-                                "could not log schema failure to audit table for file_id: %s",
-                                file_id,
-                            )
+                valid_schema, error_msg = is_schema_valid(json_file_path)
 
-                        try:
-                            reject_transaction_file(json_file_path)
-                        except Exception:
-                            logger.exception(
-                                "could not move schema invalid file to rejected folder: %s",
-                                json_file_path,
-                            )
+                if valid_schema:
+                    valid_files.append((json_file_path, audit_id, processing_status))
+                else:
+                    logger.warning(
+                        "Schema validation failed for file: %s | Reason: %s",
+                        json_file_path,
+                        error_msg,
+                    )
+                    error_message = f"Schema Validation Error: {error_msg}"
+                    record_validation_failure(
+                        json_file_path, audit_id, file_name, file_id, error_message
+                    )
+
+                    # logger.warning(
+                    #     "Schema validation failed for file: %s | Reason: %s",
+                    #     json_file_path,
+                    #     error_msg,
+                    # )
+
+                    # try:
+                    #     if audit_id is None:
+                    #         audit_id = insert_file_audit(file_id, file_name)
+                    #     update_file_audit_failed(
+                    #         audit_id,
+                    #         file_id,
+                    #         f"Schema Validation Error: {error_msg}",
+                    #         records_read=0,
+                    #         records_processed=0,
+                    #         records_rejected=0,
+                    #     )
+                    # except Exception:
+                    #     logger.exception(
+                    #         "could not log schema failure to audit table for file_id: %s",
+                    #         file_id,
+                    #     )
+
+                    # try:
+                    #     reject_transaction_file(json_file_path)
+                    # except Exception:
+                    #     logger.exception(
+                    #         "could not move schema invalid file to rejected folder: %s",
+                    #         json_file_path,
+                    #     )
 
             else:
-                logger.warning("invalid transaction file name: %s", json_file_path)
+                invalid_file_name = json_file_path.rsplit("/", 1)[-1]
+                logger.warning("invalid transaction file name: %s", invalid_file_name)
+                invalid_file_id = "unable to extract file_id due to invalid file name"
+                error_msg = f"Invalid transaction file name: {invalid_file_name}. Filename violates regex ^transactions_[a-f0-9]{16}_\d{8}\.json$"
+                record_validation_failure(
+                    json_file_path, None, invalid_file_name, invalid_file_id, error_msg
+                )
+                # invalid_file_name = json_file_path.rsplit("/", 1)[-1]
 
-                try:
-                    reject_transaction_file(json_file_path)
-                except Exception:
-                    logger.exception(
-                        "Could not move invalid file to rejected folder: %s",
-                        json_file_path,
-                    )
+                # try:
+                #     if audit_id is None:
+                #         audit_id = insert_file_audit(None, invalid_file_name)
+                #     update_file_audit_failed(
+                #         audit_id,
+                #         None,
+                #         records_read=None,
+                #         records_processed=None,
+                #         records_rejected=None,
+                #     )
+                # except Exception:
+                #     logger.exception(
+                #         "could not log invalid file name failure to audit table for file name: %s",
+                #         invalid_file_name,
+                #     )
+
+                # try:
+                #     reject_transaction_file(json_file_path)
+                # except Exception:
+                #     logger.exception(
+                #         "Could not move invalid file to rejected folder: %s",
+                #         json_file_path,
+                #     )
 
         if not valid_files:
             logger.info("no valid transaction files available for processing")
@@ -270,9 +452,11 @@ def main(transaction_files):
         cardholders_df = read_cardholders_from_bq(spark)
 
         # Step 4: Process valid files one at a time
-        for json_file_path in valid_files:
+        for json_file_path, audit_id, processing_status in valid_files:
 
-            process_single_file(spark, cardholders_df, json_file_path)
+            process_single_file(
+                spark, cardholders_df, json_file_path, audit_id, processing_status
+            )
 
         logger.info("Batch processing completed")
 

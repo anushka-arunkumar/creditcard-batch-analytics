@@ -10,8 +10,14 @@ from pyspark.sql.functions import (
     round,
     current_timestamp,
     to_timestamp,
+    try_to_timestamp
 )
-from config import BQ_CARDHOLDERS_TABLE_ID, BQ_TRANSACTIONS_TABLE_ID, GCS_BUCKET
+from config import (
+    BQ_CARDHOLDERS_TABLE_ID,
+    BQ_TRANSACTIONS_TABLE_ID,
+    GCS_BUCKET,
+    BQ_TRANSACTION_REJECTIONS_TABLE_ID,
+)
 
 # logging config
 logging.basicConfig(
@@ -101,29 +107,38 @@ def read_cardholders_from_bq(spark) -> DataFrame:
 
 def read_transactions_from_gcs(spark, json_file_path) -> DataFrame:
 
-    logger.info("reading transactions from GCS....")
+    try:
+        logger.info("reading transactions from GCS....")
 
-    transactions_df = (
-        spark.read.format("json").option("multiline", True).load(json_file_path)
-    )
+        transactions_df = (
+            spark.read.format("json").option("multiline", True).load(json_file_path)
+        )
 
-    logger.info("successfully created transactions_df")
-    # transactions_df.show(5, truncate = False)
+        logger.info("successfully created transactions_df")
+        # transactions_df.show(5, truncate = False)
 
-    return transactions_df
+        return transactions_df
+
+    except Exception:
+        logger.error(f"error when reading file {json_file_path}")
+        raise
 
 
 def load_bq_table(dataframe, table):
 
-    logger.info("writing results to bigquery table %s", table)
-    (
-        dataframe.write.format("bigquery")  # strict default all-or-nothing behavior
-        .option("table", table)
-        .option("temporaryGcsBucket", GCS_BUCKET)
-        .mode("append")
-        .save()
-    )
-    logger.info("successfully wrote the results to bigquery table %s", table)
+    try:
+        logger.info("writing results to bigquery table %s", table)
+        (
+            dataframe.write.format("bigquery")  # strict default all-or-nothing behavior
+            .option("table", table)
+            .option("temporaryGcsBucket", GCS_BUCKET)
+            .mode("append")
+            .save()
+        )
+        logger.info("successfully wrote the results to bigquery table %s", table)
+    except Exception:
+        logger.error(f"exception occured when loading to BigQuery table {table}")
+        raise
 
 
 def apply_data_quality_rules(spark, transactions_df, cardholders_df):
@@ -203,3 +218,58 @@ def apply_data_quality_rules(spark, transactions_df, cardholders_df):
     )
 
     return valid_transactions_df, invalid_transactions_df
+
+
+def read_bq_transaction_ids(spark, file_id=None) -> DataFrame:
+
+    df = (
+        spark.read.format("bigquery")
+        .option("table", BQ_TRANSACTIONS_TABLE_ID)
+        .load()
+        .select("transaction_id", "file_id")
+        .dropDuplicates(["transaction_id"])
+    )
+    if file_id:
+        df = df.filter(col("file_id") == file_id)
+    return df.select("transaction_id")
+
+
+def get_recovery_rejected_transactions(spark, transactions_df, file_id):
+
+    existing_ids = read_bq_transaction_ids(spark, file_id)
+    return transactions_df.join(
+        existing_ids, on="transaction_id", how="left_anti"
+    ).withColumn("rejection_reason", lit("NOT_LOADED_DURING_PREVIOUS_ATTEMPT"))
+
+
+def load_rejections_idempotently(spark, rejected_df):
+    """Avoid re-appending transaction_ids already in the rejection table."""
+
+    if rejected_df.isEmpty():
+        logger.info("no rejected transactions to load")
+        return
+
+    existing_ids = read_bq_rejection_ids(spark)
+    new_rows = rejected_df.join(existing_ids, on="transaction_id", how="left_anti")
+
+    if new_rows.isEmpty():
+        logger.info("All rejected transactions already exist in BigQuery")
+        return
+
+    new_rows = new_rows.withColumn(
+        "transaction_timestamp",
+        try_to_timestamp(col("transaction_timestamp"))
+    )
+    
+    load_bq_table(new_rows, BQ_TRANSACTION_REJECTIONS_TABLE_ID)
+
+
+def read_bq_rejection_ids(spark):
+
+    return (
+        spark.read.format("bigquery")
+        .option("table", BQ_TRANSACTION_REJECTIONS_TABLE_ID)
+        .load()
+        .select("transaction_id")
+        .dropDuplicates(["transaction_id"])
+    )

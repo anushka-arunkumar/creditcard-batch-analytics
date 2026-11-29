@@ -4,20 +4,16 @@ from google.cloud import storage, bigquery
 from datetime import datetime
 from config import (
     GCP_PROJECT_ID,
-    BQ_TRANSACTIONS_TABLE_ID,
     GCS_BUCKET,
     GCS_ARCHIVED_FOLDER,
     GCS_FAILED_FOLDER,
     GCS_REJECTED_FOLDER,
     GCS_DUPLICATES_FOLDER,
     TRANSACTION_FILE_REGEX,
-    SUCCESS_STATUS,
-    STARTED_STATUS,
-    FAILED_STATUS,
 )
 from file_processing_audit import (
-    get_audit_id_and_processing_status,
-    update_status_by_audit_id,
+    insert_file_audit,
+    update_file_audit_failed
 )
 
 logging.basicConfig(
@@ -107,13 +103,13 @@ def move_duplicate_file(gcs_file_path):
     return move_gcs_file(gcs_file_path, GCS_DUPLICATES_FOLDER)
 
 
-def check_file_id_exists_in_bq(file_id):
+def check_file_id_exists_in_bq(file_id, bq_table_id):
 
     bq_client = bigquery.Client(project=GCP_PROJECT_ID)
 
     query = f"""
         SELECT 1
-        FROM `{BQ_TRANSACTIONS_TABLE_ID}`
+        FROM `{bq_table_id}`
         WHERE file_id = @file_id
         LIMIT 1
     """
@@ -127,70 +123,29 @@ def check_file_id_exists_in_bq(file_id):
     return any(results)
 
 
-def process_audit_precheck(json_file_path):
+def record_validation_failure(json_file_path, audit_id, file_name, file_id, error_message):
 
-    file_id = get_file_id(json_file_path)
-
-    audit_id, processing_status = get_audit_id_and_processing_status(file_id)
-
-    # Case 1: Brand new file (no audit history yet)
-    if processing_status is None:
-        return True
-
-    # Case 2: Previously succeeded -> Duplicate file
-    elif processing_status == SUCCESS_STATUS:
-        return reconcile_success_audit_record(json_file_path)
-
-    # Case 3: Previously failed -> Retry processing
-    elif processing_status == FAILED_STATUS:
-        return reconcile_failed_audit_record()
-
-    # Case 4: Stuck in STARTED -> Self-heal or process
-    elif processing_status == STARTED_STATUS:
-        return reconcile_started_audit_record(json_file_path, audit_id)
-
-
-def reconcile_success_audit_record(json_file_path):
-
-    logger.warning(
-        "duplicate file detected based on SUCCESS audit status, archiving: %s",
-        json_file_path,
-    )
     try:
-        move_duplicate_file(json_file_path)
+        if audit_id is None:
+            audit_id = insert_file_audit(file_id, file_name)      
+
+        update_file_audit_failed(
+            audit_id,
+            file_id,
+            error_message,
+            records_read=None,
+            records_processed=None,
+            records_rejected=None,
+        )    
     except Exception:
-        logger.exception("failed to archive duplicate file: %s", json_file_path)
-    return False    # do not add to valid_files
-
-
-def reconcile_failed_audit_record():
-
-    logger.info("previous run failed, retrying file processing")
-    return True     # proceed with normal processing
-
-
-def reconcile_started_audit_record(json_file_path, audit_id):
-
-    file_id = get_file_id(json_file_path)
-
-    if check_file_id_exists_in_bq(file_id):
-
-        logger.info(
-            "File_id %s found in BigQuery with STARTED status. Self-healing audit record to SUCCESS.",
-            file_id,
+        logger.exception(
+            "could not log validation failure to audit table for file name: %s", file_name
         )
-        update_status_by_audit_id(audit_id, SUCCESS_STATUS)
 
-        try:
-            archive_transaction_file(json_file_path)
-        except Exception:
-            logger.exception("Failed to archive self-healed file: %s", json_file_path)
-
-        return False  # Skip reprocessing
-
-    else:
-        logger.warning(
-            "File_id %s is marked STARTED in audit table but NOT found in BigQuery. ",
-            file_id,
+    try:
+        reject_transaction_file(json_file_path)
+    except Exception:
+        logger.exception(
+            "Could not move invalid file to rejected folder: %s",
+            json_file_path,
         )
-        return True  # Proceed with normal processing
