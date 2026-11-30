@@ -21,7 +21,6 @@ from spark_job import (
 )
 from utils import (
     is_valid_transaction_filename,
-    reject_transaction_file,
     move_failed_transaction_file,
     archive_transaction_file,
     get_file_id,
@@ -192,7 +191,6 @@ def process_single_file(
                 # Load only rejection records whose transaction_id
                 # does not already exist in the rejection table
                 load_rejections_idempotently(spark, rejected_df)
-
                 transaction_rejections_loaded = True
 
             else:
@@ -225,15 +223,27 @@ def process_single_file(
                 transactions_loaded = True
 
                 # Step 8: Update audit checkpoint
-                update_status_by_audit_id(audit_id, TRANSACTIONS_LOADED_STATUS)
+                update_status_by_audit_id(
+                    audit_id,
+                    TRANSACTIONS_LOADED_STATUS,
+                    records_read=records_read,
+                    records_processed=records_processed,
+                    records_rejected=records_rejected,
+                )
 
                 # Step 9: Load rejected transactions idempotently
                 load_rejections_idempotently(spark, rejected_df)
-
                 transaction_rejections_loaded = True
 
             # Step 10: Update rejection-load checkpoint
-            update_status_by_audit_id(audit_id, TRANSACTION_REJECTIONS_LOADED_STATUS)
+            update_status_by_audit_id(
+                audit_id,
+                TRANSACTION_REJECTIONS_LOADED_STATUS,
+                records_read=records_read,
+                records_processed=records_processed,
+                records_rejected=records_rejected,
+            )
+
 
             # Step 11: Mark audit SUCCESS
             update_file_audit_success(
@@ -376,37 +386,6 @@ def main(transaction_files):
                         json_file_path, audit_id, file_name, file_id, error_message
                     )
 
-                    # logger.warning(
-                    #     "Schema validation failed for file: %s | Reason: %s",
-                    #     json_file_path,
-                    #     error_msg,
-                    # )
-
-                    # try:
-                    #     if audit_id is None:
-                    #         audit_id = insert_file_audit(file_id, file_name)
-                    #     update_file_audit_failed(
-                    #         audit_id,
-                    #         file_id,
-                    #         f"Schema Validation Error: {error_msg}",
-                    #         records_read=0,
-                    #         records_processed=0,
-                    #         records_rejected=0,
-                    #     )
-                    # except Exception:
-                    #     logger.exception(
-                    #         "could not log schema failure to audit table for file_id: %s",
-                    #         file_id,
-                    #     )
-
-                    # try:
-                    #     reject_transaction_file(json_file_path)
-                    # except Exception:
-                    #     logger.exception(
-                    #         "could not move schema invalid file to rejected folder: %s",
-                    #         json_file_path,
-                    #     )
-
             else:
                 invalid_file_name = json_file_path.rsplit("/", 1)[-1]
                 logger.warning("invalid transaction file name: %s", invalid_file_name)
@@ -415,31 +394,6 @@ def main(transaction_files):
                 record_validation_failure(
                     json_file_path, None, invalid_file_name, invalid_file_id, error_msg
                 )
-                # invalid_file_name = json_file_path.rsplit("/", 1)[-1]
-
-                # try:
-                #     if audit_id is None:
-                #         audit_id = insert_file_audit(None, invalid_file_name)
-                #     update_file_audit_failed(
-                #         audit_id,
-                #         None,
-                #         records_read=None,
-                #         records_processed=None,
-                #         records_rejected=None,
-                #     )
-                # except Exception:
-                #     logger.exception(
-                #         "could not log invalid file name failure to audit table for file name: %s",
-                #         invalid_file_name,
-                #     )
-
-                # try:
-                #     reject_transaction_file(json_file_path)
-                # except Exception:
-                #     logger.exception(
-                #         "Could not move invalid file to rejected folder: %s",
-                #         json_file_path,
-                #     )
 
         if not valid_files:
             logger.info("no valid transaction files available for processing")

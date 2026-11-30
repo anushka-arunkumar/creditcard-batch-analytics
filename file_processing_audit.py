@@ -238,13 +238,23 @@ def get_audit_id_and_processing_status(file_id):
             cursor.close()
 
 
-def update_status_by_audit_id(audit_id, processing_status, end_time=None):
+def update_status_by_audit_id(
+    audit_id,
+    processing_status,
+    end_time=None,
+    records_read=None,
+    records_processed=None,
+    records_rejected=None,
+):
 
     update_query = """
         UPDATE file_processing_audit
         SET
             processing_status = %s,
-            end_time = %s
+            records_read = COALESCE(%s, records_read),
+            records_processed = COALESCE(%s, records_processed),
+            records_rejected = COALESCE(%s, records_rejected),
+            end_time = COALESCE(%s, end_time)
         WHERE
             audit_id = %s
     """
@@ -254,7 +264,17 @@ def update_status_by_audit_id(audit_id, processing_status, end_time=None):
         with get_db_connection() as connection:
 
             cursor = connection.cursor()
-            cursor.execute(update_query, (processing_status, end_time, audit_id))
+            cursor.execute(
+                update_query,
+                (
+                    processing_status,
+                    records_read,
+                    records_processed,
+                    records_rejected,
+                    end_time,
+                    audit_id,
+                ),
+            )
             connection.commit()
             logger.info(
                 "Audit record marked %s for audit_id: %s",
@@ -271,42 +291,3 @@ def update_status_by_audit_id(audit_id, processing_status, end_time=None):
     finally:
         if cursor:
             cursor.close()
-
-
-# def update_file_audit_status(audit_id, file_id, processing_status):
-
-#     query = """
-#         UPDATE file_processing_audit
-#         SET 
-#             processing_status = %s,
-#             error_message = NULL
-#         WHERE 
-#             audit_id = %s
-#     """
-#     cursor = None
-#     try:
-#         with get_db_connection() as connection:
-
-#             cursor = connection.cursor()
-#             cursor.execute(query, (processing_status, audit_id))
-
-#             if cursor.rowcount != 1:
-#                 raise ValueError(
-#                     f"excepted one audit row for {file_id}; updated {cursor.rowcount}"
-#                 )
-
-#             connection.commit()
-#             logger.info(
-#                 "Audit record marked %s for audit_id: %s",
-#                 processing_status,
-#                 audit_id,
-#             )
-#     except Exception:
-#         logger.exception(
-#             "Failed to update %s audit for audit_id: %s", processing_status, audit_id
-#         )
-#         raise
-
-#     finally:
-#         if cursor:
-#             cursor.close()
