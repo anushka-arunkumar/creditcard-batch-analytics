@@ -2,7 +2,7 @@ import json
 import argparse
 import logging
 from config import (
-    BQ_TRANSACTIONS_TABLE_ID,
+    BQ_SILVER_TRANSACTIONS_TABLE_ID,
     TRANSACTIONS_LOADED_STATUS,
     TRANSACTION_REJECTIONS_LOADED_STATUS,
     STARTED_STATUS,
@@ -13,7 +13,7 @@ from spark_job import (
     create_sparksession,
     read_transactions_from_gcs,
     read_cardholders_from_bq,
-    process_transactions,
+    build_silver_transactions,
     load_bq_table,
     get_recovery_rejected_transactions,
     read_bq_transaction_ids,
@@ -145,7 +145,7 @@ def process_single_file(
 
                 try:
                     transaction_exists = check_file_id_exists_in_bq(
-                        file_id, BQ_TRANSACTIONS_TABLE_ID
+                        file_id, BQ_SILVER_TRANSACTIONS_TABLE_ID
                     )
                 except Exception:
                     transaction_load_state_unknown = True
@@ -200,12 +200,12 @@ def process_single_file(
                 # -------------------------------------------------
 
                 # Step 5: Apply data-quality rules and transformations
-                enriched_df, rejected_df = process_transactions(
+                silver_df, rejected_df = build_silver_transactions(
                     spark, cardholders_df, transactions_df
                 )
 
                 # Step 6: Count processed and rejected records
-                records_processed = enriched_df.count()
+                records_processed = silver_df.count()
                 records_rejected = rejected_df.count()
 
                 logger.info(
@@ -219,7 +219,7 @@ def process_single_file(
 
                 # Step 7: Load valid transactions into BigQuery
                 transaction_load_attempted = True
-                load_bq_table(enriched_df, BQ_TRANSACTIONS_TABLE_ID)
+                load_bq_table(silver_df, BQ_SILVER_TRANSACTIONS_TABLE_ID)
                 transactions_loaded = True
 
                 # Step 8: Update audit checkpoint
@@ -243,7 +243,6 @@ def process_single_file(
                 records_processed=records_processed,
                 records_rejected=records_rejected,
             )
-
 
             # Step 11: Mark audit SUCCESS
             update_file_audit_success(
@@ -274,7 +273,7 @@ def process_single_file(
         if transaction_load_attempted and not transactions_loaded:
             try:
                 transactions_loaded = check_file_id_exists_in_bq(
-                    file_id, BQ_TRANSACTIONS_TABLE_ID
+                    file_id, BQ_SILVER_TRANSACTIONS_TABLE_ID
                 )
             except Exception:
                 transaction_load_state_unknown = True
@@ -390,7 +389,7 @@ def main(transaction_files):
                 invalid_file_name = json_file_path.rsplit("/", 1)[-1]
                 logger.warning("invalid transaction file name: %s", invalid_file_name)
                 invalid_file_id = "unable to extract file_id due to invalid file name"
-                error_msg = f"Invalid transaction file name: {invalid_file_name}. Filename violates regex ^transactions_[a-f0-9]{16}_\d{8}\.json$"
+                error_msg = rf"Invalid transaction file name: {invalid_file_name}. Filename violates regex ^transactions_[a-f0-9]{{16}}_\d{{8}}\.json$"
                 record_validation_failure(
                     json_file_path, None, invalid_file_name, invalid_file_id, error_msg
                 )
