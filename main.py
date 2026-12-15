@@ -36,6 +36,7 @@ from file_processing_audit import (
     get_audit_id_and_processing_status,
 )
 from schema import is_schema_valid
+from pyspark.sql.functions import col
 
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
@@ -81,7 +82,7 @@ def process_single_file(
         TRANSACTION_REJECTIONS_LOADED_STATUS,
     )
 
-    transaction_rejections_loaded = resume_from == TRANSACTION_REJECTIONS_LOADED_STATUS
+    # transaction_rejections_loaded = resume_from == TRANSACTION_REJECTIONS_LOADED_STATUS
     transaction_load_attempted = False
     transaction_load_state_unknown = False
     audit_success = False

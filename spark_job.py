@@ -1,19 +1,10 @@
 import logging
 from pyspark.sql import SparkSession, DataFrame
+from pyspark.sql.types import StructType, StructField, StringType, BooleanType, DoubleType
 from pyspark.sql.functions import (
-    col,
-    count,
-    concat,
-    to_timestamp,
-    when,
-    lit,
-    round,
-    current_timestamp,
-    try_to_timestamp,
-    regexp_extract,
-    length, 
-    isnan, 
-    concat_ws
+    col, count, concat, to_timestamp, when, lit, 
+    round, current_timestamp, try_to_timestamp,
+    regexp_extract, length, isnan, concat_ws
 )
 from config import (
     BQ_CARDHOLDERS_TABLE_ID,
@@ -27,58 +18,6 @@ logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"
 )
 logger = logging.getLogger(__name__)
-
-
-# def process_transactions(spark, cardholders_df, transactions_df) -> DataFrame:
-
-#     # validate transactions
-#     valid_transactions_df, invalid_transactions_df = apply_data_quality_rules(
-#         spark, transactions_df, cardholders_df
-#     )
-
-#     enriched_df = (
-#         valid_transactions_df
-#         # categorize transactions by amount
-#         .withColumn(
-#             "transaction_category",
-#             when(col("transaction_amount") <= 100, lit("Low"))
-#             .when(col("transaction_amount").between(101, 500), lit("Medium"))
-#             .otherwise(lit("High")),
-#         )
-#         # convert the transaction timestamp
-#         .withColumn("transaction_timestamp", to_timestamp(col("transaction_timestamp")))
-#         # identify high-risk transactions
-#         .withColumn(
-#             "high_risk",
-#             (col("fraud_flag") == True)
-#             | (col("transaction_amount") > 10000)
-#             | (col("transaction_category") == "High"),
-#         )
-#         # create merchant information
-#         .withColumn(
-#             "merchant_info",
-#             concat(col("merchant_name"), lit(" - "), col("merchant_location")),
-#         )
-#     )
-
-#     # enrich transactions with cardholder details
-#     enriched_df = enriched_df.join(cardholders_df, on="cardholder_id", how="left")
-
-#     # calculate updated reward points
-#     enriched_df = enriched_df.withColumn(
-#         "updated_reward_points",
-#         col("reward_points") + round(col("transaction_amount") / 10),
-#     )
-
-#     # assign the fraud risk level
-#     enriched_df = enriched_df.withColumn(
-#         "fraud_risk_level",
-#         when(col("high_risk"), lit("Critical"))
-#         .when((col("risk_score") > 0.3) | (col("fraud_flag")), lit("High"))
-#         .otherwise(lit("Low")),
-#     )
-
-#     return enriched_df, invalid_transactions_df
 
 
 def build_silver_transactions(spark, cardholders_df, transactions_df):
@@ -152,11 +91,30 @@ def read_cardholders_from_bq(spark) -> DataFrame:
 
 def read_transactions_from_gcs(spark, json_file_path) -> DataFrame:
 
+    transactions_schema = StructType([
+        StructField("transaction_id", StringType(), True),
+        StructField("cardholder_id", StringType(), True),
+        StructField("merchant_id", StringType(), True),
+        StructField("merchant_name", StringType(), True),
+        StructField("merchant_category", StringType(), True),
+        StructField("transaction_amount", DoubleType(), True),
+        StructField("transaction_currency", StringType(), True),
+        StructField("transaction_timestamp", StringType(), True),
+        StructField("transaction_status", StringType(), True),
+        StructField("fraud_flag", BooleanType(), True),
+        StructField("device_type", StringType(), True),
+        StructField("merchant_location", StringType(), True),
+        StructField("file_id", StringType(), True)
+    ])
+
     try:
         logger.info("reading transactions from GCS....")
 
         transactions_df = (
-            spark.read.format("json").option("multiline", True).load(json_file_path)
+            spark.read.format("json")
+            .schema(transactions_schema)
+            .option("multiline", True)
+            .load(json_file_path)
         )
 
         logger.info("successfully created transactions_df")
@@ -173,6 +131,7 @@ def load_bq_table(dataframe, table):
 
     try:
         logger.info("writing results to bigquery table %s", table)
+        # logger.info(dataframe.show())
         (
             dataframe.write.format("bigquery")  # strict default all-or-nothing behavior
             .option("table", table)
@@ -189,12 +148,6 @@ def load_bq_table(dataframe, table):
 def apply_data_quality_rules(spark, transactions_df, cardholders_df):
 
     valid_schema_df, invalid_schema_df = validate_record_schema(transactions_df)
-
-    # valid_schema_df.show(truncate=False)
-    # invalid_schema_df.show(truncate=False)
-
-    # print("Valid records:", valid_schema_df.count())
-    # print("Invalid records:", invalid_schema_df.count())
 
     # 1. intra-batch deduplication based on transaction_id
     duplicate_ids_df = (
@@ -227,8 +180,8 @@ def apply_data_quality_rules(spark, transactions_df, cardholders_df):
         .withColumn(
             "rejection_reason",
             lit("INVALID_OR_FUTURE_TIMESTAMP")
+        )
     )
-)
 
     # 3. capture orphaned cardholders
     valid_referential = valid_time_df.join(
@@ -263,6 +216,13 @@ def apply_data_quality_rules(spark, transactions_df, cardholders_df):
         existing_bq_ids, on="transaction_id", how="inner"
     ).withColumn("rejection_reason", lit("HISTORICAL_DUPLICATE"))
 
+    # invalid_schema_df = standardize_rejection_df(invalid_schema_df)
+    # duplicates_df = standardize_rejection_df(duplicates_df)
+    # invalid_time_df = standardize_rejection_df(invalid_time_df)
+    # orphaned_df = standardize_rejection_df(orphaned_df)
+    # business_invalid_df = standardize_rejection_df(business_invalid_df)
+    # historical_duplicates_df = standardize_rejection_df(historical_duplicates_df)
+
     # 6. combine all invalid DataFrames into a single unified quarantine DataFrame
     invalid_transactions_df = (
         invalid_schema_df
@@ -273,6 +233,13 @@ def apply_data_quality_rules(spark, transactions_df, cardholders_df):
         .unionByName(historical_duplicates_df, allowMissingColumns=True)
     )
 
+    # logger.info("Schema of valid_schema_df:")
+    # valid_schema_df.printSchema()
+
+    # logger.info("Schema of truly_new_df:")
+    # truly_new_df.printSchema()
+
+    
     valid_transactions_df = valid_schema_df.join(
         truly_new_df.select("transaction_id"), on="transaction_id", how="left_semi"
     )
@@ -302,27 +269,6 @@ def get_recovery_rejected_transactions(spark, transactions_df, file_id):
     ).withColumn("rejection_reason", lit("NOT_LOADED_DURING_PREVIOUS_ATTEMPT"))
 
 
-# def load_rejections_idempotently(spark, rejected_df):
-#     """Avoid re-appending transaction_ids already in the rejection table."""
-
-#     if rejected_df.isEmpty():
-#         logger.info("no rejected transactions to load")
-#         return
-
-#     existing_ids = read_bq_rejection_ids(spark)
-#     new_rows = rejected_df.join(existing_ids, on="transaction_id", how="left_anti")
-
-#     if new_rows.isEmpty():
-#         logger.info("All rejected transactions already exist in BigQuery")
-#         return
-
-#     # new_rows = new_rows.withColumn(
-#     #     "transaction_timestamp", try_to_timestamp(col("transaction_timestamp"))
-#     # )
-
-#     load_bq_table(new_rows, BQ_TRANSACTION_REJECTIONS_TABLE_ID)
-
-
 def load_rejections_idempotently(spark, rejected_df):
     """Avoid re-appending transaction_ids already in the rejection table."""
 
@@ -343,15 +289,15 @@ def load_rejections_idempotently(spark, rejected_df):
         return
 
     # Convert all columns to STRING before loading into BigQuery
-    new_rows = new_rows.select(
-        *[
-            col(column_name).cast("string").alias(column_name)
-            for column_name in new_rows.columns
-        ]
-    )
+    # new_rows = new_rows.select(
+    #     *[
+    #         col(column_name).cast("string").alias(column_name)
+    #         for column_name in new_rows.columns
+    #     ]
+    # )
 
-    logger.info("Rejection DataFrame schema after conversion:")
-    new_rows.printSchema()
+    # logger.info("Rejection DataFrame schema after conversion:")
+    # new_rows.printSchema()
 
     load_bq_table(new_rows, BQ_TRANSACTION_REJECTIONS_TABLE_ID)
 
@@ -385,21 +331,22 @@ def validate_record_schema(transactions_df):
     # --------------------------------------------------
     # Step 1: Handle missing columns
     # --------------------------------------------------
-    required_fields = [
-        "transaction_id",
-        "cardholder_id",
-        "merchant_id",
-        "merchant_name",
-        "merchant_category",
-        "transaction_amount",
-        "transaction_currency",
-        "transaction_timestamp",
-        "transaction_status",
-        "fraud_flag",
-        "device_type",
-        "merchant_location",
-        "file_id",
-    ]
+
+    required_fields = {
+        "transaction_id": "string",
+        "cardholder_id": "string",
+        "merchant_id": "string",
+        "merchant_name": "string",
+        "merchant_category": "string",
+        "transaction_amount": "double",
+        "transaction_currency": "string",
+        "transaction_timestamp": "string",
+        "transaction_status": "string",
+        "fraud_flag": "boolean",
+        "device_type": "string",
+        "merchant_location": "string",
+        "file_id": "string",
+    }
 
     missing_fields = [
         field
@@ -407,11 +354,11 @@ def validate_record_schema(transactions_df):
         if field not in transactions_df.columns
     ]
 
-    # Add missing columns as NULL,
-    # allowing subsequent Spark expressions to execute safely
+    # Add missing columns as NULL with their expected data types
     for field in missing_fields:
         transactions_df = transactions_df.withColumn(
-            field, lit(None)
+            field,
+            lit(None).cast(required_fields[field])
         )
 
     # --------------------------------------------------
@@ -458,12 +405,20 @@ def validate_record_schema(transactions_df):
     )
 
     # Transaction amount must be numeric and >= 0.01
-    numeric_amount = col("transaction_amount").try_cast("double")
+    # numeric_amount = col("transaction_amount").try_cast("double")
+    # numeric_amount = col("transaction_amount")
+    # logger.info(f'{col("transaction_amount")} - {numeric_amount}')
+
+    # transaction_amount_valid = (
+    #     numeric_amount.isNotNull()
+    #     & (~isnan(numeric_amount))
+    #     & (numeric_amount >= 0.01)
+    # )
 
     transaction_amount_valid = (
-        numeric_amount.isNotNull()
-        & (~isnan(numeric_amount))
-        & (numeric_amount >= 0.01)
+        col("transaction_amount").isNotNull()
+        & (~isnan(col("transaction_amount")))
+        & (col("transaction_amount") >= 0.01)
     )
 
     # Transaction timestamp must be parseable
@@ -502,6 +457,14 @@ def validate_record_schema(transactions_df):
         when(~transaction_amount_valid, lit("INVALID_TRANSACTION_AMOUNT")),
         when(~transaction_timestamp_valid, lit("INVALID_TRANSACTION_TIMESTAMP"))
     ])
+
+    # logger.info("Transaction amounts before validation:")
+    # transactions_df.select(
+    #     "transaction_id",
+    #     "transaction_amount",
+    #     col("transaction_amount").isNull().alias("is_amount_null"),
+    #     col("transaction_amount").try_cast("double").alias("numeric_amount")
+    # ).show(truncate=False)
     
     validated_df = transactions_df.withColumn(
         "_schema_validation_errors",
@@ -511,6 +474,22 @@ def validate_record_schema(transactions_df):
     # --------------------------------------------------
     # Step 4: Separate valid and invalid records
     # --------------------------------------------------
+    # valid_schema_df = (
+    #     validated_df
+    #     .filter(col("_schema_validation_errors") == "")
+    #     .drop("_schema_validation_errors")
+    # )
+
+    # valid_schema_df = (
+    #     validated_df
+    #     .filter(col("_schema_validation_errors") == "")
+    #     .withColumn(
+    #         "transaction_amount",
+    #         col("transaction_amount").try_cast("double")
+    #     )
+    #     .drop("_schema_validation_errors")
+    # )
+
     valid_schema_df = (
         validated_df
         .filter(col("_schema_validation_errors") == "")
@@ -533,3 +512,10 @@ def validate_record_schema(transactions_df):
     logger.info("Record-level schema validation completed")
     
     return valid_schema_df, invalid_schema_df
+
+
+# def standardize_rejection_df(df):
+#     return df.withColumn(
+#         "transaction_amount",
+#         col("transaction_amount").cast("string")
+#     )
