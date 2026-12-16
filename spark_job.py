@@ -200,7 +200,7 @@ def apply_data_quality_rules(spark, transactions_df, cardholders_df):
     business_valid_df = valid_referential.filter(business_valid_condition)
     business_invalid_df = valid_referential.filter(
         ~business_valid_condition
-    ).withColumn("rejection_reason", lit("BUSINESS_RULE_VIOLATION"))
+    ).withColumn("rejection_reason", lit("CURRENCY_MISMATCH"))
 
     # 5. capture historical duplicates against BigQuery
     existing_bq_ids = (

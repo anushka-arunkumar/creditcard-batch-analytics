@@ -23,10 +23,7 @@ DATAPROC_SERVICE_ACCOUNT = (
     "credit-card-airflow-sa@project-5b09c9f0-c89b-4689-9bb.iam.gserviceaccount.com"
 )
 
-DATAPROC_CONTAINER_IMAGE = "us-central1-docker.pkg.dev/project-5b09c9f0-c89b-4689-9bb/dataproc-images/creditcard-dataproc:1.0.1"
-
-# Expected filename: transactions_<16-character-hex-file_id>_<YYYYMMDD>.json
-FILE_NAME_PATTERN = re.compile(r"^transactions_([0-9a-fA-F]{16})_(\d{8})\.json$")
+DATAPROC_CONTAINER_IMAGE = "us-central1-docker.pkg.dev/project-5b09c9f0-c89b-4689-9bb/dataproc-images/creditcard-dataproc:1.0.3"
 
 
 # ---------------------------------------------------------
@@ -99,6 +96,7 @@ batch_details = {
             "gs://creditcard-batch-analytics-gcs/spark_jobs/config.py",
             "gs://creditcard-batch-analytics-gcs/spark_jobs/utils.py",
             "gs://creditcard-batch-analytics-gcs/spark_jobs/file_processing_audit.py",
+            "gs://creditcard-batch-analytics-gcs/spark_jobs/schema.py"
         ],
     },
     "runtime_config": {"version": "3.0", "container_image": DATAPROC_CONTAINER_IMAGE},
