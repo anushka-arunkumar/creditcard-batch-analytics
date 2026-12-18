@@ -131,7 +131,6 @@ def load_bq_table(dataframe, table):
 
     try:
         logger.info("writing results to bigquery table %s", table)
-        # logger.info(dataframe.show())
         (
             dataframe.write.format("bigquery")  # strict default all-or-nothing behavior
             .option("table", table)
@@ -216,13 +215,6 @@ def apply_data_quality_rules(spark, transactions_df, cardholders_df):
         existing_bq_ids, on="transaction_id", how="inner"
     ).withColumn("rejection_reason", lit("HISTORICAL_DUPLICATE"))
 
-    # invalid_schema_df = standardize_rejection_df(invalid_schema_df)
-    # duplicates_df = standardize_rejection_df(duplicates_df)
-    # invalid_time_df = standardize_rejection_df(invalid_time_df)
-    # orphaned_df = standardize_rejection_df(orphaned_df)
-    # business_invalid_df = standardize_rejection_df(business_invalid_df)
-    # historical_duplicates_df = standardize_rejection_df(historical_duplicates_df)
-
     # 6. combine all invalid DataFrames into a single unified quarantine DataFrame
     invalid_transactions_df = (
         invalid_schema_df
@@ -232,13 +224,6 @@ def apply_data_quality_rules(spark, transactions_df, cardholders_df):
         .unionByName(business_invalid_df, allowMissingColumns=True)
         .unionByName(historical_duplicates_df, allowMissingColumns=True)
     )
-
-    # logger.info("Schema of valid_schema_df:")
-    # valid_schema_df.printSchema()
-
-    # logger.info("Schema of truly_new_df:")
-    # truly_new_df.printSchema()
-
     
     valid_transactions_df = valid_schema_df.join(
         truly_new_df.select("transaction_id"), on="transaction_id", how="left_semi"
@@ -287,17 +272,6 @@ def load_rejections_idempotently(spark, rejected_df):
     if new_rows.isEmpty():
         logger.info("All rejected transactions already exist in BigQuery")
         return
-
-    # Convert all columns to STRING before loading into BigQuery
-    # new_rows = new_rows.select(
-    #     *[
-    #         col(column_name).cast("string").alias(column_name)
-    #         for column_name in new_rows.columns
-    #     ]
-    # )
-
-    # logger.info("Rejection DataFrame schema after conversion:")
-    # new_rows.printSchema()
 
     load_bq_table(new_rows, BQ_TRANSACTION_REJECTIONS_TABLE_ID)
 
@@ -404,17 +378,6 @@ def validate_record_schema(transactions_df):
         (length(col("transaction_currency").cast("string")) == 3)
     )
 
-    # Transaction amount must be numeric and >= 0.01
-    # numeric_amount = col("transaction_amount").try_cast("double")
-    # numeric_amount = col("transaction_amount")
-    # logger.info(f'{col("transaction_amount")} - {numeric_amount}')
-
-    # transaction_amount_valid = (
-    #     numeric_amount.isNotNull()
-    #     & (~isnan(numeric_amount))
-    #     & (numeric_amount >= 0.01)
-    # )
-
     transaction_amount_valid = (
         col("transaction_amount").isNotNull()
         & (~isnan(col("transaction_amount")))
@@ -457,38 +420,11 @@ def validate_record_schema(transactions_df):
         when(~transaction_amount_valid, lit("INVALID_TRANSACTION_AMOUNT")),
         when(~transaction_timestamp_valid, lit("INVALID_TRANSACTION_TIMESTAMP"))
     ])
-
-    # logger.info("Transaction amounts before validation:")
-    # transactions_df.select(
-    #     "transaction_id",
-    #     "transaction_amount",
-    #     col("transaction_amount").isNull().alias("is_amount_null"),
-    #     col("transaction_amount").try_cast("double").alias("numeric_amount")
-    # ).show(truncate=False)
     
     validated_df = transactions_df.withColumn(
         "_schema_validation_errors",
         concat_ws("; ", *validation_errors)
     )
-
-    # --------------------------------------------------
-    # Step 4: Separate valid and invalid records
-    # --------------------------------------------------
-    # valid_schema_df = (
-    #     validated_df
-    #     .filter(col("_schema_validation_errors") == "")
-    #     .drop("_schema_validation_errors")
-    # )
-
-    # valid_schema_df = (
-    #     validated_df
-    #     .filter(col("_schema_validation_errors") == "")
-    #     .withColumn(
-    #         "transaction_amount",
-    #         col("transaction_amount").try_cast("double")
-    #     )
-    #     .drop("_schema_validation_errors")
-    # )
 
     valid_schema_df = (
         validated_df
@@ -512,10 +448,3 @@ def validate_record_schema(transactions_df):
     logger.info("Record-level schema validation completed")
     
     return valid_schema_df, invalid_schema_df
-
-
-# def standardize_rejection_df(df):
-#     return df.withColumn(
-#         "transaction_amount",
-#         col("transaction_amount").cast("string")
-#     )

@@ -29,12 +29,7 @@ DATAPROC_CONTAINER_IMAGE = "us-central1-docker.pkg.dev/project-5b09c9f0-c89b-468
 # ---------------------------------------------------------
 # Default arguments
 # ---------------------------------------------------------
-default_args = {
-    "owner": "airflow",
-    "depends_on_past": False,
-    "retries": 0,
-    "retry_delay": timedelta(minutes=5),
-}
+default_args = {"owner": "airflow", "depends_on_past": False, "retries": 0}
 
 
 # ---------------------------------------------------------
@@ -96,7 +91,7 @@ batch_details = {
             "gs://creditcard-batch-analytics-gcs/spark_jobs/config.py",
             "gs://creditcard-batch-analytics-gcs/spark_jobs/utils.py",
             "gs://creditcard-batch-analytics-gcs/spark_jobs/file_processing_audit.py",
-            "gs://creditcard-batch-analytics-gcs/spark_jobs/schema.py"
+            "gs://creditcard-batch-analytics-gcs/spark_jobs/schema.py",
         ],
     },
     "runtime_config": {"version": "3.0", "container_image": DATAPROC_CONTAINER_IMAGE},
@@ -112,8 +107,8 @@ batch_details = {
 with DAG(
     dag_id="credit_card_transactions_dag",
     default_args=default_args,
-    schedule_interval="40 4 * * *",  # daily execution at 8 PM UTC
-    start_date=pendulum.datetime(2026, 11, 15, tz="UTC"),
+    schedule_interval="0 16 * * *",  # daily execution at 8 PM UTC
+    start_date=pendulum.datetime(2026, 12, 15, tz="UTC"),
     catchup=False,
     max_active_runs=1,
 ) as dag:
