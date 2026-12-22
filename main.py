@@ -36,7 +36,6 @@ from file_processing_audit import (
     get_audit_id_and_processing_status,
 )
 from schema import is_schema_valid
-from pyspark.sql.functions import col
 
 logging.basicConfig(
     level=logging.INFO, format="%(asctime)s - %(name)s - %(levelname)s - %(message)s"

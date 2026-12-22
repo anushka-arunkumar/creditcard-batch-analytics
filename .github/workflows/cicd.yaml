@@ -51,12 +51,20 @@ jobs:
         with:
           project_id: ${{ secrets.GCP_PROJECT_ID }}
 
-      - name: upload spark job to gcs
-        run: gcloud storage cp spark_job.py gs://creditcard-batch-analytics-gcs/spark_jobs/
+      - name: upload spark application files to gcs
+        run: |
+          gcloud storage cp \
+            spark_job.py \
+            main.py \
+            utils.py \
+            schema.py \
+            file_processing_audit.py \
+            config.py \
+            gs://creditcard-batch-analytics-gcs/spark_jobs/
 
       - name: upload airflow dag to composer
         run: |
           gcloud composer environments storage dags import \
-            --environment credit-card-airflow \
+            --environment cc-airflow-env \
             --location us-central1 \
             --source airflow_dag.py
