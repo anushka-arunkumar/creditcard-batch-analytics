@@ -67,4 +67,4 @@ jobs:
           gcloud composer environments storage dags import \
             --environment cc-airflow-env \
             --location us-central1 \
-            --source airflow_dag.py
+            --source airflow/airflow_dag.py
