@@ -123,7 +123,7 @@ def read_transactions_from_gcs(spark, json_file_path) -> DataFrame:
         return transactions_df
 
     except Exception:
-        logger.error(f"error when reading file {json_file_path}")
+        logger.exception(f"error when reading file {json_file_path}")
         raise
 
 
@@ -140,7 +140,7 @@ def load_bq_table(dataframe, table):
         )
         logger.info("successfully wrote the results to bigquery table %s", table)
     except Exception:
-        logger.error(f"exception occured when loading to BigQuery table {table}")
+        logger.exception(f"exception occured when loading to BigQuery table {table}")
         raise
 
 

@@ -59,20 +59,20 @@ def list_incoming_transaction_files():
 
 
 # ---------------------------------------------------------
-# Task 2: Check whether valid files are available
+# Task 2: Check whether files are available
 # ---------------------------------------------------------
-def check_valid_files(**context):
+def check_files_availability(**context):
 
     source_files = context["ti"].xcom_pull(task_ids="list_incoming_transaction_files")
 
     if source_files:
         logging.info(
-            "%d valid transaction file(s) found. Processing with Dataproc execution",
+            "%d transaction file(s) found. Processing with Dataproc execution",
             len(source_files),
         )
         return True
 
-    logging.info("no valid files for processing, skipping dataproc execution")
+    logging.info("no files for processing, skipping dataproc execution")
     return False
 
 
@@ -84,7 +84,7 @@ batch_details = {
         "main_python_file_uri": "gs://creditcard-batch-analytics-gcs/spark_jobs/main.py",
         "args": [
             "--source-files",
-            "({{ ti.xcom_pull(task_ids='list_incoming_transaction_files') | tojson }})",
+            "{{ ti.xcom_pull(task_ids='list_incoming_transaction_files') | tojson }}",
         ],
         "python_file_uris": [
             "gs://creditcard-batch-analytics-gcs/spark_jobs/spark_job.py",
@@ -107,7 +107,7 @@ batch_details = {
 with DAG(
     dag_id="credit_card_transactions_dag",
     default_args=default_args,
-    schedule_interval="0 16 * * *",  # daily execution at 8 PM UTC
+    schedule="0 16 * * *",  # daily execution at 8 PM UTC
     start_date=pendulum.datetime(2026, 12, 15, tz="UTC"),
     catchup=False,
     max_active_runs=1,
@@ -121,7 +121,7 @@ with DAG(
 
     # task 2: continue only when valid files exist
     check_files = ShortCircuitOperator(
-        task_id="check_valid_transaction_files", python_callable=check_valid_files
+        task_id="check_valid_transaction_files", python_callable=check_files_availability
     )
 
     # task 3: submit pyspark batch to dataproc serverless

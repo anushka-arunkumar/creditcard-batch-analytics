@@ -141,6 +141,7 @@ def record_validation_failure(json_file_path, audit_id, file_name, file_id, erro
         logger.exception(
             "could not log validation failure to audit table for file name: %s", file_name
         )
+        return
 
     try:
         reject_transaction_file(json_file_path)

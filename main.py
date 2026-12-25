@@ -49,10 +49,12 @@ def parse_arguments():
     parser.add_argument("--source-files", required=True)
     args = parser.parse_args()
 
+    # logger.info(f"args.source_files: {args.source_files} :: {type(args.source_files)}")
+
     source_files_json = args.source_files.strip()
 
-    if source_files_json.startswith("(") and source_files_json.endswith(")"):
-        source_files_json = source_files_json[1:-1].strip()
+    # if source_files_json.startswith("(") and source_files_json.endswith(")"):
+    #     source_files_json = source_files_json[1:-1].strip()
 
     try:
         source_files = json.loads(source_files_json)
@@ -301,6 +303,7 @@ def process_single_file(
 
         # Transaction loading did not complete
         # Mark this attempt FAILED and move the source file
+        failed_audit_updated = False
         try:
             update_file_audit_failed(
                 audit_id,
@@ -310,13 +313,16 @@ def process_single_file(
                 records_processed,
                 records_rejected,
             )
+            failed_audit_updated = True
         except Exception:
             logger.exception("Could not update FAILED audit for file_id: %s", file_id)
 
-        try:
-            move_failed_transaction_file(json_file_path)
-        except Exception:
-            logger.exception("Could not move file to failed folder: %s", file_name)
+        # Move the source file only after FAILED audit update succeeds.
+        if failed_audit_updated:
+            try:
+                move_failed_transaction_file(json_file_path)
+            except Exception:
+                logger.exception("Could not move file to failed folder: %s", file_name)
 
         return
 
@@ -344,55 +350,62 @@ def main(transaction_files):
 
         for json_file_path in transaction_files:
 
-            if is_valid_transaction_filename(json_file_path):
+            try:
 
-                file_name = json_file_path.rsplit("/", 1)[-1]
-                file_id = get_file_id(json_file_path)
-                audit_id, processing_status = get_audit_id_and_processing_status(
-                    file_id
-                )
+                if is_valid_transaction_filename(json_file_path):
 
-                if processing_status == SUCCESS_STATUS:
-                    logger.warning(
-                        "duplicate file has SUCCESS audit status: %s", json_file_path
+                    file_name = json_file_path.rsplit("/", 1)[-1]
+                    file_id = get_file_id(json_file_path)
+                    audit_id, processing_status = get_audit_id_and_processing_status(
+                        file_id
                     )
 
-                    try:
-                        move_duplicate_file(json_file_path)
-                    except Exception:
-                        logger.exception(
-                            "could not move duplicate file: %s", json_file_path
+                    if processing_status == SUCCESS_STATUS:
+                        logger.warning(
+                            "duplicate file has SUCCESS audit status: %s", json_file_path
                         )
-                    continue
 
-                # FAILED means a new processing attempt
-                if processing_status == FAILED_STATUS:
-                    audit_id = None
-                    processing_status = None
+                        try:
+                            move_duplicate_file(json_file_path)
+                        except Exception:
+                            logger.exception(
+                                "could not move duplicate file: %s", json_file_path
+                            )
+                        continue
 
-                valid_schema, error_msg = is_schema_valid(json_file_path)
+                    # FAILED means a new processing attempt
+                    if processing_status == FAILED_STATUS:
+                        audit_id = None
+                        processing_status = None
 
-                if valid_schema:
-                    valid_files.append((json_file_path, audit_id, processing_status))
+                    valid_schema, error_msg = is_schema_valid(json_file_path)
+
+                    if valid_schema:
+                        valid_files.append((json_file_path, audit_id, processing_status))
+                    else:
+                        logger.warning(
+                            "Schema validation failed for file: %s | Reason: %s",
+                            json_file_path,
+                            error_msg,
+                        )
+                        error_message = f"Schema Validation Error: {error_msg}"
+                        record_validation_failure(
+                            json_file_path, audit_id, file_name, file_id, error_message
+                        )
+
                 else:
-                    logger.warning(
-                        "Schema validation failed for file: %s | Reason: %s",
-                        json_file_path,
-                        error_msg,
-                    )
-                    error_message = f"Schema Validation Error: {error_msg}"
+                    invalid_file_name = json_file_path.rsplit("/", 1)[-1]
+                    logger.warning("invalid transaction file name: %s", invalid_file_name)
+                    invalid_file_id = "unable to extract file_id due to invalid file name"
+                    error_msg = rf"Invalid transaction file name: {invalid_file_name}. Filename violates regex ^transactions_[a-f0-9]{{16}}_\d{{8}}\.json$"
                     record_validation_failure(
-                        json_file_path, audit_id, file_name, file_id, error_message
+                        json_file_path, None, invalid_file_name, invalid_file_id, error_msg
                     )
 
-            else:
-                invalid_file_name = json_file_path.rsplit("/", 1)[-1]
-                logger.warning("invalid transaction file name: %s", invalid_file_name)
-                invalid_file_id = "unable to extract file_id due to invalid file name"
-                error_msg = rf"Invalid transaction file name: {invalid_file_name}. Filename violates regex ^transactions_[a-f0-9]{{16}}_\d{{8}}\.json$"
-                record_validation_failure(
-                    json_file_path, None, invalid_file_name, invalid_file_id, error_msg
-                )
+            except Exception:
+
+                logger.exception("Unexpected error during file validation: %s", json_file_path)
+                continue
 
         if not valid_files:
             logger.info("no valid transaction files available for processing")

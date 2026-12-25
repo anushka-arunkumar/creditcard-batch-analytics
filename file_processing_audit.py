@@ -227,7 +227,7 @@ def get_audit_id_and_processing_status(file_id):
             result = cursor.fetchone()
             return result if result else (None, None)
 
-    except:
+    except Exception:
         logger.exception(
             "Failed to retrieve audit_id & processing_status for file_id: %s", file_id
         )
@@ -275,6 +275,11 @@ def update_status_by_audit_id(
                     audit_id,
                 ),
             )
+            if cursor.rowcount != 1:
+                raise ValueError(
+                    f"Expected one audit record for audit_id {audit_id}, "
+                    f"but updated {cursor.rowcount} records"
+                )
             connection.commit()
             logger.info(
                 "Audit record marked %s for audit_id: %s",
