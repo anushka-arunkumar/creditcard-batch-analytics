@@ -49,12 +49,7 @@ def parse_arguments():
     parser.add_argument("--source-files", required=True)
     args = parser.parse_args()
 
-    # logger.info(f"args.source_files: {args.source_files} :: {type(args.source_files)}")
-
     source_files_json = args.source_files.strip()
-
-    # if source_files_json.startswith("(") and source_files_json.endswith(")"):
-    #     source_files_json = source_files_json[1:-1].strip()
 
     try:
         source_files = json.loads(source_files_json)
@@ -72,9 +67,8 @@ def parse_arguments():
     return source_files
 
 
-def process_single_file(
-    spark, cardholders_df, json_file_path, audit_id=None, resume_from=None
-):
+def process_single_file(spark, cardholders_df, json_file_path, audit_id=None, resume_from=None):
+
     audit_started = False
 
     # it restores the previous execution's state
@@ -83,7 +77,6 @@ def process_single_file(
         TRANSACTION_REJECTIONS_LOADED_STATUS,
     )
 
-    # transaction_rejections_loaded = resume_from == TRANSACTION_REJECTIONS_LOADED_STATUS
     transaction_load_attempted = False
     transaction_load_state_unknown = False
     audit_success = False
@@ -356,21 +349,15 @@ def main(transaction_files):
 
                     file_name = json_file_path.rsplit("/", 1)[-1]
                     file_id = get_file_id(json_file_path)
-                    audit_id, processing_status = get_audit_id_and_processing_status(
-                        file_id
-                    )
+                    audit_id, processing_status = get_audit_id_and_processing_status(file_id)
 
                     if processing_status == SUCCESS_STATUS:
-                        logger.warning(
-                            "duplicate file has SUCCESS audit status: %s", json_file_path
-                        )
+                        logger.warning("duplicate file has SUCCESS audit status: %s", json_file_path)
 
                         try:
                             move_duplicate_file(json_file_path)
                         except Exception:
-                            logger.exception(
-                                "could not move duplicate file: %s", json_file_path
-                            )
+                            logger.exception("could not move duplicate file: %s", json_file_path)
                         continue
 
                     # FAILED means a new processing attempt
@@ -389,18 +376,14 @@ def main(transaction_files):
                             error_msg,
                         )
                         error_message = f"Schema Validation Error: {error_msg}"
-                        record_validation_failure(
-                            json_file_path, audit_id, file_name, file_id, error_message
-                        )
+                        record_validation_failure(json_file_path, audit_id, file_name, file_id, error_message)
 
                 else:
                     invalid_file_name = json_file_path.rsplit("/", 1)[-1]
                     logger.warning("invalid transaction file name: %s", invalid_file_name)
                     invalid_file_id = "unable to extract file_id due to invalid file name"
                     error_msg = rf"Invalid transaction file name: {invalid_file_name}. Filename violates regex ^transactions_[a-f0-9]{{16}}_\d{{8}}\.json$"
-                    record_validation_failure(
-                        json_file_path, None, invalid_file_name, invalid_file_id, error_msg
-                    )
+                    record_validation_failure(json_file_path, None, invalid_file_name, invalid_file_id, error_msg)
 
             except Exception:
 
@@ -420,9 +403,7 @@ def main(transaction_files):
         # Step 4: Process valid files one at a time
         for json_file_path, audit_id, processing_status in valid_files:
 
-            process_single_file(
-                spark, cardholders_df, json_file_path, audit_id, processing_status
-            )
+            process_single_file(spark, cardholders_df, json_file_path, audit_id, processing_status)
 
         logger.info("Batch processing completed")
 

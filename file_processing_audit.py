@@ -288,9 +288,7 @@ def update_status_by_audit_id(
             )
 
     except Exception:
-        logger.error(
-            "Failed to update %s audit for audit_id: %s", processing_status, audit_id
-        )
+        logger.error("Failed to update %s audit for audit_id: %s", processing_status, audit_id)
         raise
 
     finally:

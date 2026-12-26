@@ -138,15 +138,10 @@ def record_validation_failure(json_file_path, audit_id, file_name, file_id, erro
             records_rejected=None,
         )    
     except Exception:
-        logger.exception(
-            "could not log validation failure to audit table for file name: %s", file_name
-        )
+        logger.exception("could not log validation failure to audit table for file name: %s", file_name)
         return
 
     try:
         reject_transaction_file(json_file_path)
     except Exception:
-        logger.exception(
-            "Could not move invalid file to rejected folder: %s",
-            json_file_path,
-        )
+        logger.exception("Could not move invalid file to rejected folder: %s", json_file_path)

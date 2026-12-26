@@ -107,7 +107,7 @@ batch_details = {
 with DAG(
     dag_id="credit_card_transactions_dag",
     default_args=default_args,
-    schedule="0 16 * * *",  # daily execution at 8 PM UTC
+    schedule="0 16 * * *",  # daily execution at 4 PM UTC
     start_date=pendulum.datetime(2026, 12, 15, tz="UTC"),
     catchup=False,
     max_active_runs=1,
