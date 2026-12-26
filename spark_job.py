@@ -79,12 +79,9 @@ def read_cardholders_from_bq(spark) -> DataFrame:
 
     logger.info("reading cardholders table from BigQuery....")
 
-    cardholders_df = (
-        spark.read.format("bigquery").option("table", BQ_CARDHOLDERS_TABLE_ID).load()
-    )
+    cardholders_df = (spark.read.format("bigquery").option("table", BQ_CARDHOLDERS_TABLE_ID).load())
 
     logger.info("successfully created cardholders_df")
-    # cardholders_df.show(5, truncate = False)
 
     return cardholders_df
 
@@ -118,12 +115,11 @@ def read_transactions_from_gcs(spark, json_file_path) -> DataFrame:
         )
 
         logger.info("successfully created transactions_df")
-        # transactions_df.show(5, truncate = False)
 
         return transactions_df
 
     except Exception:
-        logger.error(f"error when reading file {json_file_path}")
+        logger.exception(f"error when reading file {json_file_path}")
         raise
 
 
@@ -140,7 +136,7 @@ def load_bq_table(dataframe, table):
         )
         logger.info("successfully wrote the results to bigquery table %s", table)
     except Exception:
-        logger.error(f"exception occured when loading to BigQuery table {table}")
+        logger.exception(f"exception occured when loading to BigQuery table {table}")
         raise
 
 

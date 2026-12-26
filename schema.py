@@ -81,9 +81,9 @@ def is_schema_valid(json_file_path):
         logger.warning(error_msg)
         return False, error_msg
 
-    except Exception as e:
-        error_msg = (
-            f"Unexpected error while validating file " f"{json_file_path}: {str(e)}"
+    except Exception:
+        logger.exception(
+            "Unexpected error while validating file: %s",
+            json_file_path,
         )
-        logger.exception(error_msg)
-        return False, error_msg
+        raise
