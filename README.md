@@ -328,17 +328,30 @@ The pipeline uses the following processing statuses:
 
 ```mermaid
 flowchart TD
-    A["STARTED"] --> B["TRANSACTIONS_LOADED"]
-    B --> C["TRANSACTION_REJECTIONS_LOADED"]
-    C --> D["SUCCESS"]
+    A["STARTED"] -->|"Transaction load completed<br/>and checkpoint updated"| B["TRANSACTIONS_LOADED"]
 
-    A --> E["FAILED"]
-    B --> E
-    C --> E
+    A -->|"Processing failed and<br/>transaction load not completed"| E["FAILED"]
 
-    E --> F["Fresh Processing Attempt"]
+    A -.->|"Ambiguous transaction-load outcome<br/>Preserve file and audit"| A
+
+    B -->|"Rejection loading completed<br/>and checkpoint updated"| C["TRANSACTION_REJECTIONS_LOADED"]
+
+    B -.->|"Rejection loading or checkpoint<br/>update fails: preserve current status"| B
+
+    C -->|"Final SUCCESS audit update completed"| D["SUCCESS"]
+
+    C -.->|"SUCCESS audit update fails:<br/>preserve current status"| C
+
+    E -->|"Next processing attempt:<br/>create a new audit record"| F["Fresh Processing Attempt"]
+
     F --> A
+
+    A -.->|"Next attempt: reconcile against BigQuery"| G{"Transactions already loaded?"}
+
+    G -->|"Yes"| B
+    G -->|"No"| A
 ```
+Solid arrows represent successful processing or confirmed failure transitions. Dashed arrows represent recovery or checkpoint-preservation behaviour.
 
 The intermediate statuses act as processing checkpoints and support recovery after failures.
 
