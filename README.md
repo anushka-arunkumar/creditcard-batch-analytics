@@ -322,50 +322,27 @@ The audit mechanism tracks:
 - Records rejected
 - Error message
 
-### 8.2 Audit Status Lifecycle
+### 8.2 Audit Management and Recovery
 
-The pipeline uses the following processing statuses:
+The following table describes the audit status transitions implemented in the pipeline.
 
-```mermaid
-flowchart TD
-    A["STARTED"] -->|"Transaction load completed<br/>and checkpoint updated"| B["TRANSACTIONS_LOADED"]
+| Current Status | Event | Resulting Status |
+|---|---|---|
+| `STARTED` | Transaction loading completes and the audit checkpoint update succeeds. | `TRANSACTIONS_LOADED` |
+| `STARTED` | Transaction loading fails and reconciliation confirms that no transactions were loaded into BigQuery. | `FAILED` |
+| `STARTED` | Transaction load outcome is ambiguous and cannot be confirmed. | Remains `STARTED`; the source file is preserved for recovery. |
+| `TRANSACTIONS_LOADED` | Rejection loading and the corresponding audit checkpoint update complete successfully. | `TRANSACTION_REJECTIONS_LOADED` |
+| `TRANSACTIONS_LOADED` | Rejection loading fails. | Remains `TRANSACTIONS_LOADED`; processing resumes from rejection loading during the next attempt. |
+| `TRANSACTION_REJECTIONS_LOADED` | Final `SUCCESS` audit update completes successfully. | `SUCCESS` |
+| `TRANSACTION_REJECTIONS_LOADED` | Final `SUCCESS` audit update fails. | Remains `TRANSACTION_REJECTIONS_LOADED`; the next attempt updates the status to `SUCCESS` without reloading transactions or rejections. |
 
-    A -->|"Processing failed and<br/>transaction load not completed"| E["FAILED"]
+**Important notes:**
 
-    A -.->|"Ambiguous transaction-load outcome<br/>Preserve file and audit"| A
-
-    B -->|"Rejection loading completed<br/>and checkpoint updated"| C["TRANSACTION_REJECTIONS_LOADED"]
-
-    B -.->|"Rejection loading or checkpoint<br/>update fails: preserve current status"| B
-
-    C -->|"Final SUCCESS audit update completed"| D["SUCCESS"]
-
-    C -.->|"SUCCESS audit update fails:<br/>preserve current status"| C
-
-    E -->|"Next processing attempt:<br/>create a new audit record"| F["Fresh Processing Attempt"]
-
-    F --> A
-
-    A -.->|"Next attempt: reconcile against BigQuery"| G{"Transactions already loaded?"}
-
-    G -->|"Yes"| B
-    G -->|"No"| A
-```
-Solid arrows represent successful processing or confirmed failure transitions. Dashed arrows represent recovery or checkpoint-preservation behaviour.
-
-The intermediate statuses act as processing checkpoints and support recovery after failures.
-
-### 8.3 Recovery Mechanism
-
-The pipeline implements checkpoint-based recovery to avoid unnecessarily repeating completed processing stages.
-
-| Audit Status | Recovery Behaviour |
-|---|---|
-| `STARTED` | Checks BigQuery for transactions associated with the file ID. If transactions were already loaded, processing resumes from rejection handling. Otherwise, normal processing is restarted. |
-| `TRANSACTIONS_LOADED` | Skips Silver transaction loading and resumes rejection processing. |
-| `TRANSACTION_REJECTIONS_LOADED` | Skips both transaction and rejection loading and marks the audit as `SUCCESS`. |
-| `FAILED` | Initiates a fresh processing attempt with a new audit record. |
-| `SUCCESS` | Identifies the file as already processed successfully. |
+- The pipeline preserves the last successfully completed processing checkpoint instead of marking the file as `FAILED` when a subsequent stage fails.
+- The `FAILED` status is used when transaction loading has not completed and reconciliation confirms that no transactions were loaded.
+- If the transaction load outcome is ambiguous, the source file is preserved and reconciliation is performed during the next attempt.
+- When a file has a `FAILED` status, the next processing attempt creates a new audit record with a new audit ID. The previous audit record is retained.
+- Files with a `SUCCESS` status are identified as duplicates and are not processed again.
 
 ---
 
