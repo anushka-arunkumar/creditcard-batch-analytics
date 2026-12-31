@@ -1,5 +1,3 @@
-# creditcard-batch-analytics
-
 # Credit Card Batch Analytics Pipeline
 
 ## 1. Project Overview
